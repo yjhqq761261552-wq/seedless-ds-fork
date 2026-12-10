@@ -577,16 +577,6 @@ unsigned long nds_loading_percent(void) {
     if (den == 0) return 0;
     return (unsigned long)((((volatile archive_progress_t *)ARCHIVE_PROGRESS)->done * 100ULL) / den);
 }
-#define TARGET_OFF 0x974e0u
-
-void nds_vtable_slot_init_single(unsigned char *param_1) {
-
-    uint64_t v = (uint64_t)archive_7z_window_sink_write;
-    memcpy(param_1, &v, 8);
-}
-#undef TARGET_OFF
-#undef TARGET_OFF
-
 #define RA_OFF_MACHPTR  0x3f1e0b0UL
 #define RA_OFF_ARENA    0xFD4E0UL
 

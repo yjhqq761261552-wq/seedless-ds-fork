@@ -198,7 +198,8 @@ object SettingsRepo {
         val filters = java.io.File(EmuAssets.systemDir(ctx), "shaders")
             .listFiles { file -> file.isFile && file.name.endsWith(".dfx") }
             ?.map { it.name.removeSuffix(".dfx") }
-        return RendererPolicy.normalize(settings, filters)
+        val custom = if (settings.filter.startsWith("custom/")) FilterImport.installed(ctx).map { it.first } else emptyList()
+        return RendererPolicy.normalize(settings, filters?.plus(custom))
     }
 
     fun activateFor(ctx: Context, gameKey: String) {

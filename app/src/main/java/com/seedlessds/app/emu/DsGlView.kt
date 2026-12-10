@@ -237,7 +237,7 @@ class DsGlView(context: Context) : SurfaceView(context) {
                                     lastMaskBg = maskNow
                                     lastMaskHandle = vulkan
                                     if (maskNow == null) VulkanNative.setBackground(vulkan, null, 0, 0, FloatArray(4))
-                                    else VulkanNative.setBackground(vulkan, maskNow.pixels,
+                                    else VulkanNative.setBackground(vulkan, maskNow.rgbaPixels,
                                         maskNow.bitmap.width, maskNow.bitmap.height, maskNow.rect)
                                 }
                                 val pip = !DualScreenPresets.singleScreen(config) && config.screenLayout == 5

@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Per-screen decorative mask images, modelled on WatermelonDS's per-screen
@@ -81,15 +83,26 @@ object ScreenMasks {
         else -> null
     }
 
-    /** A decoded mask plus its destination rect in surface pixels. [pixels]
-     *  is the bitmap in direct-buffer form for the Vulkan presenter (BGRA
-     *  byte order, matching VK_FORMAT_B8G8R8A8_UNORM). */
+    /** A decoded mask plus its destination rect in surface pixels. */
     class Background(val bitmap: Bitmap, val rect: FloatArray) {
-        val pixels: java.nio.ByteBuffer by lazy {
-            val buf = java.nio.ByteBuffer.allocateDirect(bitmap.width * bitmap.height * 4)
-            bitmap.copyPixelsToBuffer(buf)
-            buf.position(0)
-            buf
+        val rgbaPixels: ByteBuffer by lazy {
+            val pixels = ByteBuffer.allocateDirect(bitmap.width * bitmap.height * 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            val row = IntArray(bitmap.width)
+            for (y in 0 until bitmap.height) {
+                bitmap.getPixels(row, 0, row.size, 0, y, row.size, 1)
+                for (argb in row) {
+                    val alpha = argb ushr 24
+                    // getPixels returns straight ARGB. Pack premultiplied RGBA
+                    // explicitly so the Vulkan texture never depends on bitmap storage.
+                    val r = (((argb ushr 16) and 255) * alpha + 127) / 255
+                    val g = (((argb ushr 8) and 255) * alpha + 127) / 255
+                    val b = ((argb and 255) * alpha + 127) / 255
+                    pixels.putInt(r or (g shl 8) or (b shl 16) or (alpha shl 24))
+                }
+            }
+            pixels.rewind()
+            pixels
         }
     }
 

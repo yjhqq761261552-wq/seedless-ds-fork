@@ -2,6 +2,8 @@ package com.seedlessds.app.emu
 
 import com.seedlessds.app.R
 import com.seedlessds.core.SeedlessCore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -51,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +64,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private fun jstr(b: ByteArray?): String {
     if (b == null) return ""
@@ -78,6 +85,33 @@ fun CheatsScreen(onBack: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<Int?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
+    var importing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !importing) scope.launch {
+            importing = true
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    runCatching { CheatImport.readCodes(uiContext, uri) }
+                }
+                val result = parsed.mapCatching { items ->
+                    SeedlessCore.cheatImportCustom(items.map { it.name }.toTypedArray(), items.map { it.words }.toTypedArray())
+                }.getOrDefault(-1)
+                val message = when {
+                    result < 0 -> uiContext.getString(R.string.cheats_import_failed)
+                    result == 0 -> uiContext.getString(R.string.cheats_import_duplicates)
+                    else -> uiContext.getString(R.string.cheats_import_done, result)
+                }
+                refresh++
+                android.widget.Toast.makeText(uiContext, message, android.widget.Toast.LENGTH_LONG).show()
+            } finally {
+                importing = false
+            }
+        }
+    }
+    fun importCodes() {
+        if (!importing) picker.launch(arrayOf("*/*"))
+    }
 
     if (editing != null) {
         CheatEditorScreen(
@@ -131,6 +165,7 @@ fun CheatsScreen(onBack: () -> Unit) {
                 ungrouped.forEach { out.add(CheatItem.Db(it)) }
             }
         } else {
+            out.add(CheatItem.Import)
             customs.forEach { out.add(CheatItem.Custom(it)) }
         }
         out
@@ -143,6 +178,7 @@ fun CheatsScreen(onBack: () -> Unit) {
             when (val item = rows.getOrNull(selectable.getOrElse(i) { -1 })) {
                 is CheatItem.Db -> toggleDb(item.cheat, !item.cheat.enabled)
                 is CheatItem.Custom -> editing = item.cheat.idx
+                CheatItem.Import -> importCodes()
                 else -> Unit
             }
         },
@@ -183,6 +219,7 @@ fun CheatsScreen(onBack: () -> Unit) {
                             SeedlessCore.cheatSetCustomEnabled(c.idx, on); refresh++
                         },
                         onEditCustom = { editing = it.idx },
+                        onImport = ::importCodes,
                     )
                 }
                 Text(
@@ -252,6 +289,7 @@ private sealed interface CheatItem {
     data class Header(val name: String, val note: String?) : CheatItem
     data class Db(val cheat: DbCheat) : CheatItem
     data class Custom(val cheat: CustomCheat) : CheatItem
+    data object Import : CheatItem
 }
 
 @Composable
@@ -263,11 +301,13 @@ private fun CheatList(
     onToggleDb: (DbCheat, Boolean) -> Unit,
     onToggleCustom: (CustomCheat, Boolean) -> Unit,
     onEditCustom: (CustomCheat) -> Unit,
+    onImport: () -> Unit,
 ) {
     if (rows.isEmpty()) {
         EmptyMsg(emptyMsg)
         return
     }
+    val uiContext = androidx.compose.ui.platform.LocalContext.current
     LazyColumn(
         state = state,
         modifier = Modifier.fillMaxSize()
@@ -286,6 +326,18 @@ private fun CheatList(
                     onToggle = { onToggleCustom(row.cheat, it) },
                     onEdit = { onEditCustom(row.cheat) },
                 )
+                CheatItem.Import -> SeedlessRow(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                    minHeight = 54.dp,
+                    selected = i == selected,
+                    onClick = onImport,
+                ) {
+                    IconBox(Icons.Rounded.FileOpen)
+                    Column(Modifier.padding(start = 12.dp)) {
+                        Text(uiContext.getString(R.string.cheats_import_codes), color = seedless.text, fontSize = 14.sp)
+                        Text(uiContext.getString(R.string.cheats_import_codes_formats), color = seedless.text3, fontSize = 11.sp)
+                    }
+                }
             }
         }
     }

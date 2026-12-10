@@ -197,11 +197,15 @@ void nds_cheat_set_custom_enabled(nds_t *nds, int index, int enabled)
     cheats_t *cheats = cheats_of();
 
     (void)nds;
-    if (cheats == NULL || cheats->user_entries == NULL)
+    if (!cheats || index < 0 || (uint32_t)index >= cheats->user_count)
         return;
-    cheats->user_entries[index].enabled[0] = (uint8_t)(((uint32_t)enabled & 0xffu) != 0);
-    if (cheats_write_user_file(cheats, FRONTEND->machine) == 0)
+    uint8_t *flag = cheats->user_entries[index].enabled;
+    const uint8_t previous = *flag;
+    *flag = enabled != 0;
+    if (cheats_write_user_file(cheats, FRONTEND->machine, UINT32_MAX) == 0)
         cheats_rebuild_active_list(cheats);
+    else
+        *flag = previous;
 }
 
 int nds_cheat_add_custom(nds_t *nds, const char *name, const int32_t *codes,
@@ -223,11 +227,45 @@ int nds_cheat_add_custom(nds_t *nds, const char *name, const int32_t *codes,
     entry = &cheats->user_entries[cheats->user_count - 1u];
     entry->enabled[0] = (uint8_t)((((uint32_t)enabled) & 0xffu) != 0);
 
-    if (cheats_write_user_file(cheats, FRONTEND->machine) != 0)
+    if (cheats_write_user_file(cheats, FRONTEND->machine, UINT32_MAX) != 0) {
+        cheats_remove_entry(cheats, cheats->user_count - 1u);
+        cheats_rebuild_active_list(cheats);
         return NDS_CHEAT_WRITE_FAILED;
+    }
 
     cheats_rebuild_active_list(cheats);
     return NDS_CHEAT_ADDED;
+}
+
+int nds_cheat_import_custom(nds_t *nds, const nds_custom_cheat_t *codes, size_t count)
+{
+    (void)nds;
+    cheats_t *cheats = cheats_of();
+    if (!cheats || !codes || count == 0 || count > 128)
+        return -1;
+
+    const uint32_t original_count = cheats->user_count;
+    for (size_t i = 0; i < count; ++i) {
+        const nds_custom_cheat_t *code = &codes[i];
+        if (!code->name || !code->codes || code->words == 0 || code->words > 8192 || (code->words & 1))
+            goto rollback;
+        if (cheats_find_interned_entry(cheats, code->codes, code->words) != UINT32_MAX)
+            continue;
+        if (cheats_list_add_entry((unsigned char *)cheats, code->name, code->codes, code->words) != 0)
+            goto rollback;
+    }
+    if (cheats->user_count == original_count)
+        return 0;
+    if (cheats_write_user_file(cheats, FRONTEND->machine, UINT32_MAX) == 0) {
+        cheats_rebuild_active_list(cheats);
+        return (int)(cheats->user_count - original_count);
+    }
+
+rollback:
+    while (cheats->user_count > original_count)
+        cheats_remove_entry(cheats, cheats->user_count - 1u);
+    cheats_rebuild_active_list(cheats);
+    return -1;
 }
 
 int nds_cheat_find_custom(nds_t *nds, const int32_t *codes, uint32_t words)
@@ -245,14 +283,13 @@ void nds_cheat_remove_custom(nds_t *nds, int index)
     cheats_t *cheats = cheats_of();
 
     (void)nds;
-    if (cheats == NULL || cheats->user_entries == NULL)
+    if (!cheats || index < 0 || (uint32_t)index >= cheats->user_count)
+        return;
+
+    if (cheats_write_user_file(cheats, FRONTEND->machine, (uint32_t)index) != 0)
         return;
 
     cheats_remove_entry(cheats, (uint32_t)index);
-
-    if (cheats_write_user_file(cheats, FRONTEND->machine) != 0)
-        return;
-
     cheats_rebuild_active_list(cheats);
 }
 

@@ -5,8 +5,7 @@ layout(push_constant) uniform Draw {
     vec4 uvClamp;
     float alpha;
     int rotation;
-    int filterMode;
-    vec4 outputRect;
+    layout(offset=64) vec4 outputRect;
 } draw;
 layout(location=0) out vec2 uv;
 layout(location=1) out vec2 outputPixel;

@@ -797,4 +797,22 @@
     <string name="mask_mode_fit_right">靠右</string>
     <string name="mask_note">双屏时上、下屏各用自己的遮罩；单屏时两块屏幕共用单屏遮罩。游戏画面区域始终自动留空，不会被遮住。</string>
     <string name="mask_import_failed">这张图片读不了，已保留原来的遮罩。</string>
+    <string name="cheats_import_codes">导入金手指</string>
+    <string name="cheats_import_codes_formats">为当前游戏导入 Action Replay 文本或 .cht 文件</string>
+    <string name="cheats_import_failed">无法导入金手指，请检查 Action Replay 格式。</string>
+    <string name="cheats_import_duplicates">这些代码已在自定义金手指列表中。</string>
+    <string name="cheats_import_done">已导入 %1$d 条金手指，可在「自定义」中启用。</string>
+    <string name="cheats_import_database">导入金手指数据库</string>
+    <string name="cheats_import_database_summary">导入 R4 usrcheat.dat，下次打开游戏时使用。</string>
+    <string name="cheats_import_database_done">已导入金手指数据库，打开游戏后即可使用。</string>
+    <string name="cheats_import_database_failed">无法导入 R4 金手指数据库。</string>
+    <string name="cheats_restore_database">恢复内置金手指数据库</string>
+    <string name="cheats_restore_database_summary">移除导入的 R4 数据库，恢复使用内置数据库。</string>
+    <string name="cheats_restore_database_done">已恢复内置金手指数据库。</string>
+    <string name="cheats_restore_database_failed">无法移除导入的金手指数据库。</string>
+    <string name="filter_import_title">导入滤镜</string>
+    <string name="filter_import_summary">为 OpenGL 导入 DraStic .dfx 及其依赖、独立 .dsd，或选择滤镜 ZIP。</string>
+    <string name="filter_import_done">已导入滤镜，可在 OpenGL 的图像滤镜列表中选择。</string>
+    <string name="filter_import_failed">无法导入滤镜，请检查文件格式和依赖是否齐全。</string>
+    <string name="filter_import_label">自定义 · %1$s</string>
 </resources>

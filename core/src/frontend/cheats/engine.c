@@ -51,7 +51,7 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
     end = pc + ((uint64_t)count << 2);
     pc_saved = pc;
 
-    while (pc < end) {
+    while (end - pc >= 8) {
         uint32_t op = rd32(pc);
         uint32_t value = rd32(pc + 4);
         uint32_t group;
@@ -204,7 +204,7 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
             case 1:
                 if (value != 0)
                     break;
-                repeat--;
+                if (repeat != 0) repeat--;
                 if (repeat == 0)
                     history = history_saved;
                 else
@@ -214,7 +214,7 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
             case 2:
                 if (value != 0)
                     break;
-                repeat--;
+                if (repeat != 0) repeat--;
                 if (repeat == 0) {
                     accumulated = 0;
                     value_current = 0;
@@ -314,7 +314,9 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
             history >>= (value == 0);
             break;
 
-        case 15:
+        case 15: {
+            const size_t available = (size_t)(end - pc);
+            if (value > available) goto finished;
             if ((history & 1u) != 0 && value != 0) {
                 uint32_t dest = address + accumulated;
                 uint32_t left = value;
@@ -339,11 +341,14 @@ void cheats_run_codes(uint8_t *machine, cheat_entry_t *descriptor, uint32_t mask
                     origin++;
                 } while (--left != 0);
             }
-            pc += (uint64_t)(((value + 7u) >> 2) & 0x3ffffffeu) << 2;
+            const uint64_t padded = ((uint64_t)value + 7) & ~(uint64_t)7;
+            pc += padded <= available ? padded : available;
             break;
+        }
         }
     }
 
+finished:
     if (notices != 0) {
         ((fn_fflush)sym_libc_fflush)(stdout);
         jit_cache_flush(notifier, 0x02000000u);

@@ -2,14 +2,19 @@
 #extension GL_GOOGLE_include_directive : require
 #include "filter_math.glsl"
 layout(set=0,binding=0) uniform sampler2D screens;
+#ifdef SEEDLESS_CACHED_NOVA
+layout(set=0,binding=1) uniform sampler2D novaCoverage;
+const int filterMode = 19;
+#else
+layout(constant_id=0) const int filterMode = 0;
+#endif
 layout(push_constant) uniform Draw {
     vec4 rect;
     vec4 uvRect;
     vec4 uvClamp;
     float alpha;
     int rotation;
-    int filterMode;
-    vec4 outputRect;
+    layout(offset=64) vec4 outputRect;
 } draw;
 layout(location=0) in vec2 uv;
 layout(location=1) in vec2 outputPixel;
@@ -251,7 +256,7 @@ vec3 lcdScreen(vec2 pos) {
     // Use the interpolated UV for phase; clamp only the texture fetch at edges.
     vec2 pixel = (uv - draw.uvRect.xy) / draw.uvRect.zw * vec2(256.0, 192.0);
     float weight;
-    if (draw.filterMode == 3 || draw.filterMode == 4) {
+    if (filterMode == 3 || filterMode == 4) {
         vec2 angle = 6.283185307179586 * (pixel - 0.25);
         weight = ((16.0 + sin(angle.y)) / 17.0) * ((4.0 + sin(angle.x)) / 5.0);
     } else {
@@ -262,7 +267,7 @@ vec3 lcdScreen(vec2 pos) {
         weight = 1.0 - 14.0 * (yy - 2.7 * yy * y);
     }
     vec3 rgb = sampleScreen(screens, pos).rgb;
-    if (draw.filterMode == 4 || draw.filterMode == 6) rgb = ndsColor(rgb);
+    if (filterMode == 4 || filterMode == 6) rgb = ndsColor(rgb);
     return rgb * weight;
 }
 
@@ -309,7 +314,7 @@ vec3 interpolationScreen() {
     vec2 scale = 1.0 / footprint;
     vec2 coord;
     vec3 rgb;
-    int mode = draw.filterMode;
+    int mode = filterMode;
     if (mode == 7 || mode == 8) {
         coord = vec2(filter_sharp_bilinear(pixel.x,scale.x), filter_sharp_bilinear(pixel.y,scale.y));
         rgb = sampleLocal(coord, size);
@@ -452,7 +457,7 @@ vec3 rpDuoDsGridScreen(vec2 grainDepth) {
     // Tiny PIP views smoothly lose the grain as DS cells approach Nyquist.
     float amount = smoothstep(2.0, 2.5, min(scale.x, scale.y));
     float gain = mix(1.0, grainGain, amount);
-    return sqrt(min(rgb * rgb * gain, vec3(1.0)));
+    return min(rgb * sqrt(gain), vec3(1.0));
 }
 vec3 lcd3Screen(vec2 pos) {
     // Gigaherz LCD3x, public domain. Native DS coordinates avoid a different
@@ -463,7 +468,7 @@ vec3 lcd3Screen(vec2 pos) {
     float yfactor = (16.0 + sin(angle.y)) / 17.0;
     vec3 xfactor = (4.0 + sin(angle.x + offsets)) / 5.0;
     vec3 rgb = sampleScreen(screens, pos).rgb;
-    if (draw.filterMode == 13) rgb = ndsColor(rgb);
+    if (filterMode == 13) rgb = ndsColor(rgb);
     return rgb * yfactor * xfactor;
 }
 
@@ -472,17 +477,17 @@ vec3 lcd3Screen(vec2 pos) {
 void main() {
     vec2 pos=clamp(uv,draw.uvClamp.xy,draw.uvClamp.zw);
     vec3 rgb;
-    if (draw.filterMode==2) {
+    if (filterMode==2) {
         vec2 texel=1.0/vec2(textureSize(screens,0));
         rgb=FxaaPixelShader(pos,vec4(0),screens,screens,screens,screens,
             texel,vec4(0),vec4(0),vec4(0),0.75,0.166,0.0833,8.0,0.125,0.05,vec4(0)).rgb;
-    } else if (draw.filterMode >= 3 && draw.filterMode <= 6) rgb=lcdScreen(pos);
-    else if (draw.filterMode == 12 || draw.filterMode == 13) rgb=lcd3Screen(pos);
-    else if ((draw.filterMode >= 7 && draw.filterMode <= 11) || draw.filterMode == 14 || draw.filterMode == 15) rgb=interpolationScreen();
-    else if (draw.filterMode == 16) rgb=rpDuoSharpScreen();
-    else if (draw.filterMode == 17) rgb=rpDuoDsGridScreen(vec2(0.22, 0.18));
-    else if (draw.filterMode == 18) rgb=rpDuoDsGridScreen(vec2(0.30, 0.24));
-    else if (draw.filterMode == 19) rgb=rpDuoNovaScreen();
+    } else if (filterMode >= 3 && filterMode <= 6) rgb=lcdScreen(pos);
+    else if (filterMode == 12 || filterMode == 13) rgb=lcd3Screen(pos);
+    else if ((filterMode >= 7 && filterMode <= 11) || filterMode == 14 || filterMode == 15) rgb=interpolationScreen();
+    else if (filterMode == 16) rgb=rpDuoSharpScreen();
+    else if (filterMode == 17) rgb=rpDuoDsGridScreen(vec2(0.22, 0.18));
+    else if (filterMode == 18) rgb=rpDuoDsGridScreen(vec2(0.30, 0.24));
+    else if (filterMode == 19) rgb=rpDuoNovaScreen();
     else rgb=sampleScreen(screens,pos).rgb;
     color=vec4(rgb,draw.alpha);
 }

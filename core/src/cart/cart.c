@@ -759,7 +759,7 @@ void cart_command_execute(cart_t *ctx, uint32_t arg) {
     case 0x2c: case 0x2d: case 0x2e: case 0x2f:
         ctx->words_remaining = block;
         ctx->read_address = (uint32_t)(order[2] & 0xf0u) << 8;
-        ctx->transfer_mode = 8;
+        ctx->transfer_mode = CART_TRANSFER_SECURE_AREA;
         break;
     case 0xb9: case 0xba: case 0xbb: case 0xbc: {
         int32_t fd = ctx->argv_fd;
@@ -809,11 +809,9 @@ void cart_command_execute(cart_t *ctx, uint32_t arg) {
             ctx->words_remaining = block;
             if (w >= 0x8000u) r = w;
             ctx->read_address = r;
-            ctx->transfer_mode = 2;
-            if (r >= ctx->rom->secure_limit) {
-                ctx->transfer_mode = 3;
-                ctx->data_word = 0xff;
-            }
+            ctx->transfer_mode = CART_TRANSFER_ROM;
+            if (r >= ctx->rom->mapped_size)
+                ctx->transfer_mode = CART_TRANSFER_PAST_END;
         } else {
             ctx->transfer_mode = 6;
             ctx->words_remaining = 0x80;
@@ -849,7 +847,7 @@ void cart_command_execute(cart_t *ctx, uint32_t arg) {
     }
     case 0x00:
         ctx->read_address = 0;
-        ctx->transfer_mode = 2;
+        ctx->transfer_mode = CART_TRANSFER_ROM;
         break;
     case 0x3c: {
         ctx->key1_active = 1;
@@ -901,18 +899,46 @@ void cart_command_execute(cart_t *ctx, uint32_t arg) {
 }
 #undef COMMANDS
 
+uint32_t cart_read_span(const cart_t *cart, uint32_t bytes, const uint8_t **source)
+{
+    uint32_t offset = cart->read_address;
+    uint32_t length;
+    const uint8_t *data;
+    *source = NULL;
+    if (cart->transfer_mode == CART_TRANSFER_SECURE_AREA) {
+        offset -= NDS_ROM_SECURE_AREA_OFFSET;
+        length = sizeof cart->secure_area;
+        data = cart->secure_area;
+    } else {
+        if (cart->transfer_mode == CART_TRANSFER_PAST_END || cart->rom == NULL)
+            return 0;
+        length = cart->rom->mapped_size;
+        data = cart->rom->data;
+    }
+
+    if (offset >= length)
+        return 0;
+    *source = data + offset;
+    const uint32_t available = length - offset;
+    return bytes < available ? bytes : available;
+}
+
 uint32_t cart_data_in_next_word(cart_t *obj) {
     if (obj->words_remaining == 0) return 0;
     uint32_t mode = obj->transfer_mode;
     uint32_t pal;
     uint32_t left;
     switch (mode) {
-    case 2: {
-        uint32_t i = obj->read_address;
-        pal = *(const uint32_t *)(obj->rom->data + i);
-        left = obj->words_remaining - 1;
-        obj->read_address = i + 4;
-        obj->words_remaining = left;
+    case CART_TRANSFER_ROM:
+    case CART_TRANSFER_PAST_END:
+    case CART_TRANSFER_SECURE_AREA: {
+        const uint8_t *source;
+        const uint32_t available = cart_read_span(obj, sizeof pal, &source);
+        pal = UINT32_MAX;
+        if (available != 0)
+            memcpy(&pal, source, available);
+        obj->read_address += sizeof pal;
+        left = --obj->words_remaining;
         break;
     }
     case 4:
@@ -926,14 +952,6 @@ uint32_t cart_data_in_next_word(cart_t *obj) {
         left = obj->words_remaining - 1;
         obj->words_remaining = left;
         break;
-    case 8: {
-        uint32_t i = obj->read_address;
-        pal = *(uint32_t *)(obj->secure_area + (uint32_t)(i - 0x4000));
-        obj->read_address = i + 4;
-        left = obj->words_remaining - 1;
-        obj->words_remaining = left;
-        break;
-    }
     default:
         pal = obj->data_word;
         left = obj->words_remaining - 1;

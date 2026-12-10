@@ -122,6 +122,12 @@ void nds_script_rotation(nds_t *nds, float rotation);
 
 int nds_cheat_add_custom(nds_t *nds, const char *name, const int32_t *codes,
                          uint32_t words, int enabled);
+typedef struct {
+    const char *name;
+    const int32_t *codes;
+    uint32_t words;
+} nds_custom_cheat_t;
+int nds_cheat_import_custom(nds_t *nds, const nds_custom_cheat_t *codes, size_t count);
 int nds_cheat_find_custom(nds_t *nds, const int32_t *codes, uint32_t words);
 void nds_cheat_remove_custom(nds_t *nds, int index);
 int nds_cheat_custom_count(nds_t *nds);

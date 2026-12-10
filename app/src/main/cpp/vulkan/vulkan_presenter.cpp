@@ -20,6 +20,7 @@
 #include "seedlessds/video_snapshot.h"
 #include "present_policy.h"
 #include "filter_policy.h"
+#include "nova_coverage.h"
 #include "presenter_shaders.h"
 #include "shared_frames.h"
 #include "seedlessds/metrics.h"
@@ -63,8 +64,7 @@ template<class T> T info(VkStructureType type) { T result{}; result.sType=type; 
 struct Push {
     float rect[4], uv[4], clamp[4], alpha;
     int32_t rotation;
-    int32_t filterMode;
-    float padding;
+    float padding[2];
     float outputRect[4];
 };
 static_assert(sizeof(Push)==80, "push constant layout");
@@ -101,6 +101,14 @@ class Presenter {
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorSet descriptor = VK_NULL_HANDLE;
+    bool cachedNova = false, novaInitialized = false;
+    VkImage novaImage = VK_NULL_HANDLE;
+    VkImageView novaView = VK_NULL_HANDLE;
+    VkDeviceMemory novaMemory = VK_NULL_HANDLE;
+    VkBuffer novaStaging = VK_NULL_HANDLE;
+    VkDeviceMemory novaStagingMemory = VK_NULL_HANDLE;
+    uint8_t *novaMapped = nullptr;
+    float novaSizes[2][2]{};
     // Screen mask: a still image drawn under the screens (WatermelonDS-style
     // background layer). Pixels arrive via setBackground, upload happens in
     // record() after the frame fence wait, so no in-flight command can be
@@ -120,6 +128,7 @@ class Presenter {
     bool bgPending = false, bgReady = false;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipeline maskPipeline = VK_NULL_HANDLE;
     VkRenderPass renderPass = VK_NULL_HANDLE;
     VkCommandPool commandPool = VK_NULL_HANDLE;
     VkCommandBuffer command = VK_NULL_HANDLE;
@@ -208,15 +217,19 @@ class Presenter {
         rp.attachmentCount=1; rp.pAttachments=&attachment; rp.subpassCount=1; rp.pSubpasses=&subpass;
         rp.dependencyCount=1; rp.pDependencies=&dependency;
         CHECK(vkCreateRenderPass(device,&rp,nullptr,&renderPass));
-        VkDescriptorSetLayoutBinding binding{0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        VkDescriptorSetLayoutBinding bindings[]={
+            {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
+            {1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr},
+        };
         auto dl=info<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
-        dl.bindingCount=1; dl.pBindings=&binding;
+        dl.bindingCount=filterMode==19 ? 2u : 1u; dl.pBindings=bindings;
         CHECK(vkCreateDescriptorSetLayout(device,&dl,nullptr,&descriptorLayout));
         VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(Push)};
         auto pl=info<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
         pl.setLayoutCount=1; pl.pSetLayouts=&descriptorLayout; pl.pushConstantRangeCount=1; pl.pPushConstantRanges=&range;
         CHECK(vkCreatePipelineLayout(device,&pl,nullptr,&pipelineLayout));
         VkShaderModule vert=shader(presenter_vert,sizeof presenter_vert), frag=VK_NULL_HANDLE;
+        VkShaderModule novaFrag=VK_NULL_HANDLE;
         try {
             frag=shader(presenter_frag,sizeof presenter_frag);
             VkPipelineShaderStageCreateInfo stages[2]{};
@@ -247,12 +260,61 @@ class Presenter {
             pi.stageCount=2; pi.pStages=stages; pi.pVertexInputState=&vertex; pi.pInputAssemblyState=&assembly;
             pi.pViewportState=&viewport; pi.pRasterizationState=&raster; pi.pMultisampleState=&ms;
             pi.pColorBlendState=&blending; pi.pDynamicState=&dynamic; pi.layout=pipelineLayout; pi.renderPass=renderPass;
-            CHECK(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&pipeline));
+            // Specialize the fragment program so the driver can remove all
+            // unselected filters before allocating registers for this draw.
+            const VkSpecializationMapEntry filterEntry{0, 0, sizeof(int32_t)};
+            const int32_t selectedFilter=filterMode, noFilter=0;
+            VkSpecializationInfo fragmentSpec{1, &filterEntry, sizeof(selectedFilter), &selectedFilter};
+            if (cachedNova) {
+                novaFrag=shader(presenter_nova_frag,sizeof presenter_nova_frag);
+                stages[1].module=novaFrag;
+                const VkResult result=vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&pipeline);
+                if (result != VK_SUCCESS) {
+                    if (pipeline) vkDestroyPipeline(device,pipeline,nullptr);
+                    pipeline=VK_NULL_HANDLE;
+                    cachedNova=false;
+                    __android_log_print(ANDROID_LOG_WARN,"SeedlessVulkan","Nova lookup pipeline unavailable: %d",result);
+                }
+            }
+            stages[1].module=frag;
+            stages[1].pSpecializationInfo=&fragmentSpec;
+            if (!cachedNova) CHECK(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&pipeline));
+            if (filterMode != 0) {
+                fragmentSpec.pData=&noFilter;
+                CHECK(vkCreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&pi,nullptr,&maskPipeline));
+            }
         } catch (...) {
+            if (novaFrag) vkDestroyShaderModule(device,novaFrag,nullptr);
             if (frag) vkDestroyShaderModule(device,frag,nullptr);
             vkDestroyShaderModule(device,vert,nullptr); throw;
         }
+        if (novaFrag) vkDestroyShaderModule(device,novaFrag,nullptr);
         vkDestroyShaderModule(device,frag,nullptr); vkDestroyShaderModule(device,vert,nullptr);
+    }
+    void makeNovaCoverage() {
+        const VkDeviceSize bytes=2*seedless_vk::novaScreenBytes;
+        auto buffer=info<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+        buffer.size=bytes; buffer.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        CHECK(vkCreateBuffer(device,&buffer,nullptr,&novaStaging));
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device,novaStaging,&req);
+        novaStagingMemory=allocate(req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        CHECK(vkBindBufferMemory(device,novaStaging,novaStagingMemory,0));
+        void *mappedVolume=nullptr;
+        CHECK(vkMapMemory(device,novaStagingMemory,0,bytes,0,&mappedVolume));
+        novaMapped=static_cast<uint8_t *>(mappedVolume);
+
+        auto image=info<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+        image.imageType=VK_IMAGE_TYPE_2D; image.format=VK_FORMAT_R8G8B8A8_UNORM;
+        image.extent={seedless_vk::novaTextureWidth,2*seedless_vk::novaScreenHeight,1};
+        image.mipLevels=1; image.arrayLayers=1;
+        image.samples=VK_SAMPLE_COUNT_1_BIT; image.tiling=VK_IMAGE_TILING_OPTIMAL;
+        image.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
+        CHECK(vkCreateImage(device,&image,nullptr,&novaImage));
+        vkGetImageMemoryRequirements(device,novaImage,&req);
+        novaMemory=allocate(req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        CHECK(vkBindImageMemory(device,novaImage,novaMemory,0));
+        novaView=imageView(novaImage,image.format);
     }
     void makeUploadResources(unsigned ceiling) {
         atlasWidth=256*ceiling; screenHeight=192*ceiling;
@@ -286,7 +348,7 @@ class Presenter {
         bsi.addressModeU=bsi.addressModeV=bsi.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         bsi.maxLod=0;
         CHECK(vkCreateSampler(device,&bsi,nullptr,&bgSampler));
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,2};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,filterMode==19 ? 4u : 2u};
         auto dp=info<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
         dp.maxSets=2; dp.poolSizeCount=1; dp.pPoolSizes=&size;
         CHECK(vkCreateDescriptorPool(device,&dp,nullptr,&descriptorPool));
@@ -301,6 +363,14 @@ class Presenter {
         write.dstSet=descriptor; write.dstBinding=0; write.descriptorCount=1;
         write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; write.pImageInfo=&di;
         vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+        if (cachedNova) {
+            makeNovaCoverage();
+            VkDescriptorImageInfo coverage{bgSampler,novaView,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            write.dstBinding=1; write.pImageInfo=&coverage;
+            vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+            write.dstSet=bgDescriptor;
+            vkUpdateDescriptorSets(device,1,&write,0,nullptr);
+        }
         auto cp=info<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
         cp.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; cp.queueFamilyIndex=queueFamily;
         CHECK(vkCreateCommandPool(device,&cp,nullptr,&commandPool));
@@ -409,21 +479,56 @@ class Presenter {
         swapchain=VK_NULL_HANDLE;
     }
 public:
-    /** BGRA bytes (Android ARGB_8888 memory layout), rect in surface pixels.
+    /** RGBA bytes from Android ARGB_8888 bitmaps, rect in surface pixels.
      *  Null pixels clear the background. Render-thread only. */
-    void setBackground(const unsigned char *bgra, uint32_t w, uint32_t h, const float *rect) {
+    void setBackground(const unsigned char *rgba, uint32_t w, uint32_t h, const float *rect) {
         if (rect) std::memcpy(bgRect, rect, sizeof bgRect);
-        if (!bgra || !w || !h) { bgPixels.clear(); bgPending = true; return; }
-        bgPixels.assign(bgra, bgra + (size_t)w * h * 4);
+        if (!rgba || !w || !h) { bgPixels.clear(); bgPending = true; return; }
+        bgPixels.assign(rgba, rgba + (size_t)w * h * 4);
         bgWidth = w; bgHeight = h;
         bgPending = true;
     }
 private:
+    void recordNovaCoverage(const float *rects) {
+        VkBufferImageCopy regions[2]{};
+        uint32_t count=0;
+        for (unsigned s=0;s<2;++s) {
+            const float w=rects[4*s+2], h=rects[4*s+3];
+            if (w<=0.f || h<=0.f || rects[8+s]<=0.f ||
+                (w==novaSizes[s][0] && h==novaSizes[s][1])) continue;
+            const unsigned offset=s*seedless_vk::novaScreenBytes;
+            seedless_vk::fill_nova_coverage(novaMapped+offset,w,h);
+            novaSizes[s][0]=w; novaSizes[s][1]=h;
+            auto &region=regions[count++];
+            region.bufferOffset=offset;
+            region.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            region.imageOffset={0,static_cast<int32_t>(s*seedless_vk::novaScreenHeight),0};
+            region.imageExtent={seedless_vk::novaTextureWidth,seedless_vk::novaScreenHeight,1};
+        }
+        if (count==0) return;
+        auto barrier=info<VkImageMemoryBarrier>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
+        barrier.oldLayout=novaInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.srcAccessMask=novaInitialized ? VK_ACCESS_SHADER_READ_BIT : 0u;
+        barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.image=novaImage; barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+        vkCmdPipelineBarrier(command,novaInitialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        vkCmdCopyBufferToImage(command,novaStaging,novaImage,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,count,regions);
+        barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0,0,nullptr,0,nullptr,1,&barrier);
+        novaInitialized=true;
+    }
     void record(uint32_t image, const float *rects, bool bottomFirst) {
         CHECK(vkResetCommandBuffer(command,0));
         auto begin=info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
         begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         CHECK(vkBeginCommandBuffer(command,&begin));
+        if (cachedNova && snapshot.serial) recordNovaCoverage(rects);
         if (bgPending) {
             bgPending=false;
             if (bgImage) {
@@ -452,7 +557,7 @@ private:
                 std::memcpy(bgMapped,bgPixels.data(),(size_t)need);
                 bgPixels.clear(); bgPixels.shrink_to_fit();
                 auto image=info<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
-                image.imageType=VK_IMAGE_TYPE_2D; image.format=VK_FORMAT_B8G8R8A8_UNORM;
+                image.imageType=VK_IMAGE_TYPE_2D; image.format=VK_FORMAT_R8G8B8A8_UNORM;
                 image.extent={bgWidth,bgHeight,1}; image.mipLevels=1; image.arrayLayers=1;
                 image.samples=VK_SAMPLE_COUNT_1_BIT; image.tiling=VK_IMAGE_TILING_OPTIMAL;
                 image.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -460,7 +565,7 @@ private:
                 VkMemoryRequirements req{}; vkGetImageMemoryRequirements(device,bgImage,&req);
                 bgMemory=allocate(req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
                 CHECK(vkBindImageMemory(device,bgImage,bgMemory,0));
-                bgView=imageView(bgImage,VK_FORMAT_B8G8R8A8_UNORM);
+                bgView=imageView(bgImage,image.format);
                 auto barrier=info<VkImageMemoryBarrier>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
                 barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
                 barrier.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;
@@ -517,8 +622,8 @@ private:
         VkViewport viewport{0,0,(float)extent.width,(float)extent.height,0,1};
         VkRect2D scissor{{0,0},extent};
         vkCmdSetViewport(command,0,1,&viewport); vkCmdSetScissor(command,0,1,&scissor);
-        vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
         if (bgReady) {
+            vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,maskPipeline ? maskPipeline : pipeline);
             vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&bgDescriptor,0,nullptr);
             Push p{};
             p.rect[0]=bgRect[0]/logicalWidth*2-1; p.rect[1]=bgRect[1]/logicalHeight*2-1;
@@ -526,10 +631,11 @@ private:
             p.uv[0]=0; p.uv[1]=0; p.uv[2]=1; p.uv[3]=1;
             p.clamp[0]=.5f/bgWidth; p.clamp[1]=.5f/bgHeight;
             p.clamp[2]=(bgWidth-.5f)/bgWidth; p.clamp[3]=(bgHeight-.5f)/bgHeight;
-            p.alpha=1; p.rotation=rotate; p.filterMode=0;
+            p.alpha=1; p.rotation=rotate;
             vkCmdPushConstants(command,pipelineLayout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof p,&p);
             vkCmdDraw(command,6,1,0,0);
         }
+        vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
         vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,0,1,&descriptor,0,nullptr);
         for (int order=0;snapshot.serial && order<2;++order) {
             unsigned s=bottomFirst?1-order:order;
@@ -542,7 +648,7 @@ private:
             p.uv[2]=(float)snapshot.width[s]/atlasWidth; p.uv[3]=(float)snapshot.height[s]/(screenHeight*2);
             p.clamp[0]=.5f/atlasWidth; p.clamp[1]=(s*screenHeight+.5f)/(screenHeight*2);
             p.clamp[2]=(snapshot.width[s]-.5f)/atlasWidth; p.clamp[3]=(s*screenHeight+snapshot.height[s]-.5f)/(screenHeight*2);
-            p.alpha=std::clamp(rects[8+s],0.f,1.f); p.rotation=rotate; p.filterMode=filterMode;
+            p.alpha=std::clamp(rects[8+s],0.f,1.f); p.rotation=rotate;
             std::copy(r,r+4,p.outputRect);
             vkCmdPushConstants(command,pipelineLayout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof p,&p);
             vkCmdDraw(command,6,1,0,0);
@@ -551,9 +657,11 @@ private:
     }
 public:
     ~Presenter() { shutdown(); }
-    void init(ANativeWindow *ownedWindow, unsigned width, unsigned height, unsigned ceiling, bool smoothing, bool lowLatencyMode) {
+    void init(ANativeWindow *ownedWindow, unsigned width, unsigned height, unsigned ceiling,
+              int mode, bool secondary, bool lowLatencyMode) {
         lowLatency=lowLatencyMode;
-        window=ownedWindow; linear=smoothing;
+        filterMode=mode; external=secondary;
+        window=ownedWindow; linear=seedless_vk::linear_filter(mode);
         if (!window || !width || !height || ceiling<1 || ceiling>8) throw std::runtime_error("Invalid Vulkan window/scale");
         loader=dlopen("libvulkan.so",RTLD_NOW|RTLD_LOCAL);
         if (!loader) throw std::runtime_error("Vulkan loader is unavailable");
@@ -591,6 +699,7 @@ public:
         VkFormatFeatureFlags required=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
         if (linear) required|=VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
         if ((fp.optimalTilingFeatures&required)!=required) throw std::runtime_error("RGBA texture format is unsupported");
+        cachedNova=filterMode==19;
         float priority=1;
         auto qi=info<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
         qi.queueFamilyIndex=queueFamily; qi.queueCount=1; qi.pQueuePriorities=&priority;
@@ -603,9 +712,6 @@ public:
 #undef LOAD_DEVICE
         vkGetDeviceQueue(device,queueFamily,0,&queue);
         makeSwapchain(width,height); makeUploadResources(ceiling);
-    }
-    void setRole(bool secondary, int mode) {
-        external=secondary; filterMode=mode;
         if (external) { sharedFrames.attach(); registeredExternal=true; }
     }
     void awaitFrame() {
@@ -614,11 +720,27 @@ public:
             return;
         }
         uint64_t latest=external?sharedFrames.serial():nds_video_latest_serial();
-        if (latest==lastSerial) nds_video_wait_new_frame(nds_video_latest_serial(),16000);
+        if (latest==lastSerial) {
+            if (external) sharedFrames.waitNext(lastSerial);
+            else nds_video_wait_new_frame(lastSerial,16000);
+        }
         else {
             // A new packet is ready but WSI acquisition can still be busy.
             const timespec retry{0,1000000}; nanosleep(&retry,nullptr);
         }
+    }
+    bool matchesDisplayedFrame(const seedless_vk::FramePacket &packet, const float *rects) const {
+        if (!atlasInitialized || packet.info.bytes>stagingBytes) return false;
+        for (unsigned s=0;s<2;++s) {
+            if (rects[4*s+2]<=0.f || rects[4*s+3]<=0.f || rects[8+s]<=0.f) continue;
+            if (packet.info.width[s]!=snapshot.width[s] || packet.info.height[s]!=snapshot.height[s])
+                return false;
+            const size_t bytes=static_cast<size_t>(snapshot.width[s])*snapshot.height[s]*4;
+            if (std::memcmp(static_cast<const uint8_t *>(mapped)+snapshot.offset[s],
+                            packet.rgba.data()+packet.info.offset[s],bytes)!=0)
+                return false;
+        }
+        return true;
     }
     int draw(const float *rects, bool bottomFirst) {
         uint64_t cpuStart=nds_metrics_now_us();
@@ -642,6 +764,16 @@ public:
         uint64_t availableSerial=external?sharedFrames.serial():nds_video_latest_serial();
         if (!changed && availableSerial==lastSerial) return 0;
         if (external && !availableSerial) return 0;
+        std::shared_ptr<const seedless_vk::FramePacket> externalPacket;
+        if (external) {
+            externalPacket=sharedFrames.latest(true,static_cast<size_t>(stagingBytes));
+            // Many DS games display a still menu on the lower panel. Keep
+            // its last present instead of running the filter again on it.
+            if (!changed && externalPacket && matchesDisplayedFrame(*externalPacket,rects)) {
+                lastSerial=externalPacket->info.serial;
+                return 0;
+            }
+        }
         uint32_t image=0;
         // 1ms acquire timeout (was 0): an image that is about to free up is
         // worth waiting for instead of an instant miss + respin.
@@ -653,7 +785,7 @@ public:
         if (!retired.empty() && (int)image==retirementImage) releaseRetiredAfterSubmit=true;
         nds_video_snapshot_t newest{};
         if (external || sharedFrames.active()) {
-            auto packet=sharedFrames.latest(external,(size_t)stagingBytes);
+            auto packet=external ? externalPacket : sharedFrames.latest(false,(size_t)stagingBytes);
             if (packet) {
                 snapshot=packet->info;
                 if (snapshot.bytes>stagingBytes) throw std::runtime_error("Shared packet exceeds staging allocation");
@@ -720,10 +852,17 @@ public:
             if (acquired) vkDestroySemaphore(device,acquired,nullptr);
             if (commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             if (pipeline) vkDestroyPipeline(device,pipeline,nullptr);
+            if (maskPipeline) vkDestroyPipeline(device,maskPipeline,nullptr);
             if (pipelineLayout) vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
             if (renderPass) vkDestroyRenderPass(device,renderPass,nullptr);
             if (descriptorPool) vkDestroyDescriptorPool(device,descriptorPool,nullptr);
             if (descriptorLayout) vkDestroyDescriptorSetLayout(device,descriptorLayout,nullptr);
+            if (novaView) vkDestroyImageView(device,novaView,nullptr);
+            if (novaImage) vkDestroyImage(device,novaImage,nullptr);
+            if (novaMemory) vkFreeMemory(device,novaMemory,nullptr);
+            if (novaMapped) vkUnmapMemory(device,novaStagingMemory);
+            if (novaStaging) vkDestroyBuffer(device,novaStaging,nullptr);
+            if (novaStagingMemory) vkFreeMemory(device,novaStagingMemory,nullptr);
             if (bgMapped && vkUnmapMemory) vkUnmapMemory(device,bgStagingMemory);
             if (bgStaging) vkDestroyBuffer(device,bgStaging,nullptr);
             if (bgStagingMemory) vkFreeMemory(device,bgStagingMemory,nullptr);
@@ -754,11 +893,11 @@ Java_com_seedlessds_app_emu_VulkanNative_create(JNIEnv *env,jobject,jobject surf
     if (!window) return 0;
     try {
         presenter=new Presenter();
-        presenter->init(window,(unsigned)w,(unsigned)h,(unsigned)scale,seedless_vk::linear_filter(mode),lowLatency!=JNI_FALSE);
-        presenter->setRole(external!=JNI_FALSE,(int)mode);
+        presenter->init(window,(unsigned)w,(unsigned)h,(unsigned)scale,(int)mode,
+                        external!=JNI_FALSE,lowLatency!=JNI_FALSE);
         return (jlong)(uintptr_t)presenter;
     } catch (const std::exception &e) {
-        __android_log_print(ANDROID_LOG_WARN,"SeedlessVulkan","Initialization failed: %s",e.what());
+        __android_log_print(ANDROID_LOG_ERROR,"SeedlessVulkan","Initialization failed: %s",e.what());
         if (presenter) delete presenter; else ANativeWindow_release(window);
         return 0;
     }
@@ -771,7 +910,7 @@ Java_com_seedlessds_app_emu_VulkanNative_draw(JNIEnv *env,jobject,jlong handle,j
     for (float v:rects) if (!std::isfinite(v)) return -1;
     try { return ((Presenter *)(uintptr_t)handle)->draw(rects,bottomFirst!=JNI_FALSE); }
     catch (const std::exception &e) {
-        __android_log_print(ANDROID_LOG_WARN,"SeedlessVulkan","Presentation failed: %s",e.what()); return -1;
+        __android_log_print(ANDROID_LOG_ERROR,"SeedlessVulkan","Presentation failed: %s",e.what()); return -1;
     }
 }
 extern "C" JNIEXPORT void JNICALL
@@ -800,4 +939,7 @@ Java_com_seedlessds_app_emu_VulkanNative_awaitFrame(JNIEnv *,jobject,jlong handl
     if (handle) ((Presenter *)(uintptr_t)handle)->awaitFrame();
 }
 extern "C" JNIEXPORT void JNICALL
-Java_com_seedlessds_app_emu_VulkanNative_wake(JNIEnv *,jobject) { nds_video_wake(); }
+Java_com_seedlessds_app_emu_VulkanNative_wake(JNIEnv *,jobject) {
+    sharedFrames.wake();
+    nds_video_wake();
+}

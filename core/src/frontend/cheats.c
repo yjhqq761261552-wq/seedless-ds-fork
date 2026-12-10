@@ -1,5 +1,7 @@
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
+#include "frontend/cheats/cheats.h"
 #include "hires_runtime.h"
 #include "blob_symbols.h"
 #include <stddef.h>
@@ -55,90 +57,45 @@ void cheats_list_free_all(void *param_1)
     wr32(descriptor + 16, 0);
 }
 
-typedef size_t (*fn_strlen)(const char *);
-typedef void  *(*fn_realloc)(void *, size_t);
-typedef void  *(*fn_malloc)(size_t);
-typedef void  *(*fn_memcpy)(void *, const void *, size_t);
-static fn_strlen  p_strlen;
-static fn_realloc p_realloc;
-static fn_malloc  p_malloc;
-static fn_memcpy  p_memcpy;
-
-
-
-
-
-
 uint32_t cheats_list_add_entry(unsigned char *context, const char *name,
-                            const void *codes, uint32_t count)
+                               const void *codes, uint32_t count)
 {
+    cheats_t *cheats = (cheats_t *)context;
+    const uint32_t old_count = cheats->user_count;
+    const size_t code_bytes = (size_t)count * sizeof(int32_t);
+    const size_t name_bytes = strlen(name) + 1;
+    if (count == 0 || (count & 1u) || old_count == UINT32_MAX)
+        return 1;
 
-    unsigned char *ctx = context;
-    size_t         len;
-    uint32_t       how_many;
-    uint32_t       new;
-    unsigned char *list;
-    unsigned char *flags_prev;
-    unsigned char *flags;
-    unsigned char *entry;
-    unsigned char *copy_name;
-    void          *copy_codes;
-    uint64_t       len32;
-    uint64_t       bytes_codes;
-
-    if (!p_strlen) {
-        p_strlen  = (fn_strlen)sym_libc_strlen;
-        p_realloc = (fn_realloc)sym_libc_realloc;
-        p_malloc  = (fn_malloc)sym_libc_malloc;
-        p_memcpy  = (fn_memcpy)sym_libc_memcpy;
+    char *new_name = malloc(name_bytes);
+    int32_t *new_codes = malloc(code_bytes);
+    cheat_entry_t *entries = malloc(((size_t)old_count + 1) * sizeof(*entries));
+    uint8_t *flags = malloc((size_t)old_count + 1);
+    if (!new_name || !new_codes || !entries || !flags) {
+        free(new_name);
+        free(new_codes);
+        free(entries);
+        free(flags);
+        return 1;
     }
 
-    len   = p_strlen(name);
-    how_many = rd32(ctx + 1056);
-    new  = how_many + 1u;
-
-    {
-        uint64_t n = (uint64_t)new;
-        void *new_list = p_realloc(rd_ptr_u8(ctx + 1040), (size_t)((n + (n << 2)) << 3));
-
-        flags_prev = rd_ptr_u8(ctx + 1048);
-        wr_ptr(ctx + 1040, new_list);
+    memcpy(new_name, name, name_bytes);
+    memcpy(new_codes, codes, code_bytes);
+    if (old_count != 0) {
+        memcpy(entries, cheats->user_entries, old_count * sizeof(*entries));
+        memcpy(flags, cheats->user_flags, old_count);
     }
+    flags[old_count] = 0;
+    entries[old_count] = (cheat_entry_t) {
+        .codes = new_codes, .name = new_name, .code_words = count, .folder = CHEAT_FOLDER_NONE,
+    };
+    for (uint32_t i = 0; i <= old_count; ++i)
+        entries[i].enabled = &flags[i];
 
-    {
-        void *new_flags = p_realloc(flags_prev, (size_t)new);
-
-        list = rd_ptr_u8(ctx + 1040);
-        wr_ptr(ctx + 1048, new_flags);
-    }
-
-    entry = list + (uint64_t)how_many * 40u;
-
-    copy_name = (unsigned char *)p_malloc((size_t)(uint32_t)((uint32_t)len + 1u));
-
-    len32 = (uint64_t)(uint32_t)len;
-    wr_ptr(entry + 8, copy_name);
-    p_memcpy(copy_name, name, (size_t)len32);
-
-    bytes_codes = (uint64_t)count << 2;
-
-    {
-        unsigned char *saved = rd_ptr_u8(entry + 8);
-
-        saved[len32] = 0;
-    }
-
-    copy_codes = p_malloc((size_t)bytes_codes);
-    wr_ptr(entry + 0, copy_codes);
-    p_memcpy(copy_codes, codes, (size_t)bytes_codes);
-
-    wr32(entry + 24, count);
-    flags = rd_ptr_u8(ctx + 1048);
-    wr32(entry + 28, 0xffffffffu);
-    wr64(entry + 16, 0);
-    wr_ptr(entry + 32, flags + how_many);
-    flags[how_many] = 0;
-    wr32(ctx + 1056, new);
-
+    free(cheats->user_entries);
+    free(cheats->user_flags);
+    cheats->user_entries = entries;
+    cheats->user_flags = flags;
+    cheats->user_count = old_count + 1;
     return 0;
 }

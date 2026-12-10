@@ -581,16 +581,24 @@ A_epilogue:
 
 
 
+static uint32_t dma_write_cart_read(void *const *pair, uint32_t address,
+                                    const uint8_t *source, uint32_t available, uint32_t bytes)
+{
+    // A DMA destination may consume whole words, including a partly filled final word.
+    uint32_t block[CART_MAX_TRANSFER_BYTES / sizeof(uint32_t)];
+    if (available != 0)
+        memcpy(block, source, available);
+    memset((uint8_t *)block + available, 0xff, bytes - available);
+    return mirror_write_block_via_regions(pair[1], pair[0], address, (uint8_t *)block, bytes);
+}
+
 void dma_channel_finish_transfer(void *const *pair, dma_channel_t *channel, cart_t *ctx) {
 
     uint8_t *core = (uint8_t *)channel->cpu;
     uint8_t *audio  = (uint8_t *)ctx->machine;
-    uint8_t *alt = (uint8_t *)ctx->rom->data;
     uint32_t count = channel->dst;
     uint32_t ctrl   = channel->cnt;
-    uint32_t pos    = ctx->read_address;
     uint32_t size    = ctx->words_remaining;
-    uint32_t mode   = ctx->transfer_mode;
     uint32_t limit = ((nds_t *)audio)->sched.slice_cycles;
     uint64_t cycles = ((nds_t *)audio)->sched.cycles;
     int64_t  adjust = (int32_t)CPU(core)->cycle_mark;
@@ -598,11 +606,14 @@ void dma_channel_finish_transfer(void *const *pair, dma_channel_t *channel, cart
     uint32_t base_cnt = ((count >> 28) != 0) ? 0u : count;
     uint32_t bytes    = size << 2;
 
-    uint8_t *dest = (mode == 8)
-        ? ctx->secure_area + (uint64_t)(uint32_t)(pos - 0x4000u)
-        : alt + (uint64_t)pos;
-
-    int32_t res = mirror_write_block_via_regions(pair[1], pair[0], base_cnt, dest, bytes);
+    const uint8_t *source;
+    const uint32_t available = cart_read_span(ctx, bytes, &source);
+    uint32_t res = 0;
+    if (available == bytes) {
+        res = mirror_write_block_via_regions(pair[1], pair[0], base_cnt, (uint8_t *)source, bytes);
+    } else {
+        res = dma_write_cart_read(pair, base_cnt, source, available, bytes);
+    }
 
     ctx->read_address = ctx->read_address + bytes;
     if (!(ctrl & (1u << 25))) {

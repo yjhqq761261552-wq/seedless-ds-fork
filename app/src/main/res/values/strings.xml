@@ -908,4 +908,22 @@
     <string name="mask_mode_fit_right">Fit right</string>
     <string name="mask_note">On dual screens the top and bottom masks apply to their own panels; on a single screen both screens share the single-screen mask. The game area is always left clear.</string>
     <string name="mask_import_failed">That image could not be read; the previous mask was kept.</string>
+    <string name="cheats_import_codes">Import cheat codes</string>
+    <string name="cheats_import_codes_formats">Action Replay text or a .cht file for this game</string>
+    <string name="cheats_import_failed">Could not import the cheat file. Check the Action Replay format.</string>
+    <string name="cheats_import_duplicates">These codes are already in your custom cheats.</string>
+    <string name="cheats_import_done">Imported %1$d cheat codes. Enable them in Custom.</string>
+    <string name="cheats_import_database">Import cheat database</string>
+    <string name="cheats_import_database_summary">Use an R4 usrcheat.dat database when opening games.</string>
+    <string name="cheats_import_database_done">Cheat database imported. Open a game to use it.</string>
+    <string name="cheats_import_database_failed">Could not import the R4 cheat database.</string>
+    <string name="cheats_restore_database">Restore built-in cheat database</string>
+    <string name="cheats_restore_database_summary">Remove the imported R4 database and use the built-in one.</string>
+    <string name="cheats_restore_database_done">Built-in cheat database restored.</string>
+    <string name="cheats_restore_database_failed">Could not remove the imported cheat database.</string>
+    <string name="filter_import_title">Import filter</string>
+    <string name="filter_import_summary">Choose a DraStic .dfx preset with its dependencies, a standalone .dsd, or a ZIP for OpenGL.</string>
+    <string name="filter_import_done">Filter imported. Select it in the OpenGL image filter list.</string>
+    <string name="filter_import_failed">Could not import the filter. Check the format and include its dependencies.</string>
+    <string name="filter_import_label">Custom · %1$s</string>
 </resources>

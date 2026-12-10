@@ -64,7 +64,7 @@ internal class VulkanExternalThread(appCtx: android.content.Context, private val
                     lastBg = bg
                     lastBgHandle = handle
                     if (bg == null) VulkanNative.setBackground(handle, null, 0, 0, FloatArray(4))
-                    else VulkanNative.setBackground(handle, bg.pixels, bg.bitmap.width, bg.bitmap.height, bg.rect)
+                    else VulkanNative.setBackground(handle, bg.rgbaPixels, bg.bitmap.width, bg.bitmap.height, bg.rect)
                 }
                 if (VulkanNative.draw(handle, geometry, false) < 0) {
                     if (snap.surface.isValid && ExternalSurface.snapshot()?.generation == snap.generation) {

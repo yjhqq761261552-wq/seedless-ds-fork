@@ -83,7 +83,8 @@ public class PathCache {
     private static File cheatDbFile() {
         File d = new File(systemDir(), "user");
         if (!d.exists()) d.mkdirs();
-        return new File(d, "usrcheat.dat");
+        File imported = new File(d, EmuAssets.IMPORTED_CHEAT_DB);
+        return imported.isFile() ? imported : new File(d, "usrcheat.dat");
     }
 
     public static void changeRom(String key, Uri uri, String realPath, String name) {

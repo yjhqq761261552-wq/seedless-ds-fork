@@ -1,5 +1,8 @@
 package com.seedlessds.app.emu
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.seedlessds.app.R
 import com.seedlessds.app.LauncherIcon
 import androidx.compose.runtime.rememberCoroutineScope
@@ -374,7 +377,7 @@ fun SettingsScreen(
                         4 -> AudioSettings(s, setS)
                         5 -> SystemSettings(s, setS)
                         6 -> SaveSettings(s, setS)
-                        7 -> AdvancedSettings(s, setS, !perGame, { wifiDialog = true }, { onSave(s); onOpenSystemTools() })
+                        7 -> AdvancedSettings(s, setS, !perGame, gameRunning, { wifiDialog = true }, { onSave(s); onOpenSystemTools() })
                         8 -> RaCategory()
                     }
                     }
@@ -637,14 +640,37 @@ fun SettingsScreen(
     }
     DropdownRow(uiContext.getString(R.string.settings_rotation), uiContext.getString(R.string.settings_orientation_of_the_device_screen),
         options.rotation, s.rotationMode) { set(s.copy(rotationMode = it)) }
+    var importedFilters by remember(uiContext) { mutableStateOf(FilterImport.installed(uiContext)) }
+    var importingFilter by remember { mutableStateOf(false) }
+    val importScope = rememberCoroutineScope()
+    val filterPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && !importingFilter) importScope.launch {
+            importingFilter = true
+            try {
+                val installed = withContext(Dispatchers.IO) {
+                    runCatching {
+                        FilterImport.install(uiContext, uris)
+                        FilterImport.installed(uiContext)
+                    }
+                }
+                installed.getOrNull()?.let { importedFilters = it }
+                val message = if (installed.isSuccess) R.string.filter_import_done else R.string.filter_import_failed
+                Toast.makeText(uiContext, message, Toast.LENGTH_LONG).show()
+            } finally {
+                importingFilter = false
+            }
+        }
+    }
+    val importedLabels = importedFilters.toMap()
+    val openGlFilters = options.filterValues + importedLabels.keys
     val vulkanSelected = RendererPolicy.usesVulkan(s)
     val renderers = if (android.os.Build.VERSION.SDK_INT >= 24) listOf(RendererPolicy.OPENGL, RendererPolicy.VULKAN) else listOf(RendererPolicy.OPENGL)
     DropdownRow(uiContext.getString(R.string.settings_renderer),
         uiContext.getString(if (gameRunning) R.string.renderer_locked else R.string.renderer_summary),
         renderers, renderers.indexOf(s.renderer).coerceAtLeast(0), enabled = !gameRunning) {
-        set(RendererPolicy.select(s, renderers[it], options.filterValues))
+        set(RendererPolicy.select(s, renderers[it], openGlFilters))
     }
-    val filters = RendererPolicy.availableFilters(s.renderer, options.filterValues)
+    val filters = RendererPolicy.availableFilters(s.renderer, openGlFilters)
     val filterLabels = filters.map { value ->
         when (value) {
             "None" -> uiContext.getString(R.string.common_none)
@@ -659,12 +685,16 @@ fun SettingsScreen(
             "rpduo_grain" -> "RP Duo DS Grid · 柔和颗粒"
             "rpduo_grain_plus" -> "RP Duo DS Grid · 柔和颗粒＋"
             "rpduo_nova" -> "RP Duo · Nova 磷光点"
-            else -> options.filterPairs.firstOrNull { it.first == value }?.second ?: value
+            else -> importedLabels[value]?.let { uiContext.getString(R.string.filter_import_label, it) }
+                ?: options.filterPairs.firstOrNull { it.first == value }?.second ?: value
         }
     }
     DropdownRow(uiContext.getString(R.string.settings_image_filter),
         uiContext.getString(if (vulkanSelected) R.string.vulkan_filter_summary else R.string.settings_image_smoothing_scaling_shader),
         filterLabels, filters.indexOf(s.filter).coerceAtLeast(0)) { set(s.copy(filter = filters[it])) }
+    NavRow(uiContext.getString(R.string.filter_import_title), uiContext.getString(R.string.filter_import_summary)) {
+        if (!importingFilter) filterPicker.launch(arrayOf("*/*"))
+    }
     if (vulkanSelected) {
         SwitchRow(uiContext.getString(R.string.vulkan_low_latency),
             uiContext.getString(R.string.vulkan_low_latency_summary), s.vulkanLowLatency) { set(s.copy(vulkanLowLatency = it)) }
@@ -870,7 +900,7 @@ fun SettingsScreen(
 }
 
 @Composable private fun AdvancedSettings(
-    s: DsSettings, set: (DsSettings) -> Unit, globalSettings: Boolean,
+    s: DsSettings, set: (DsSettings) -> Unit, globalSettings: Boolean, gameRunning: Boolean,
     openWifi: () -> Unit, openTools: () -> Unit
 ) {
     val uiContext = androidx.compose.ui.platform.LocalContext.current
@@ -922,6 +952,7 @@ fun SettingsScreen(
     Group(uiContext.getString(R.string.settings_cheats_and_scripting))
     SwitchRow(uiContext.getString(R.string.settings_enable_cheats), uiContext.getString(R.string.settings_enables_cheat_codes_action_replay),
         s.cheatsEnabled) { set(s.copy(cheatsEnabled = it)) }
+    if (globalSettings && !gameRunning) CheatDatabaseSettings()
     SwitchRow(uiContext.getString(R.string.settings_enable_lua_scripts), uiContext.getString(R.string.settings_enables_running_lua_scripts),
         s.luaEnabled) { set(s.copy(luaEnabled = it)) }
     SwitchRow(uiContext.getString(R.string.settings_auto_snap_in_control_editor), uiContext.getString(R.string.settings_aligns_controls_automatically_when_moving_them),
@@ -951,6 +982,57 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable private fun CheatDatabaseSettings() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var imported by remember(ctx) { mutableStateOf(CheatImport.databaseFile(ctx).isFile) }
+    var importing by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !importing) scope.launch {
+            importing = true
+            try {
+                val result = try {
+                    CheatImport.installDatabase(ctx, uri)
+                    true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                imported = CheatImport.databaseFile(ctx).isFile
+                val message = if (result) R.string.cheats_import_database_done else R.string.cheats_import_database_failed
+                Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+            } finally {
+                importing = false
+            }
+        }
+    }
+    NavRow(ctx.getString(R.string.cheats_import_database), ctx.getString(R.string.cheats_import_database_summary)) {
+        if (!importing) picker.launch(arrayOf("*/*"))
+    }
+    if (imported) {
+        NavRow(ctx.getString(R.string.cheats_restore_database), ctx.getString(R.string.cheats_restore_database_summary)) {
+            if (!importing) confirmRestore = true
+        }
+    }
+    if (confirmRestore) {
+        SeedlessConfirmDialog(
+            title = ctx.getString(R.string.cheats_restore_database),
+            message = ctx.getString(R.string.cheats_restore_database_summary),
+            confirmLabel = ctx.getString(R.string.cheats_restore_database),
+            onConfirm = {
+                confirmRestore = false
+                if (com.seedlessds.app.control.RuntimeControl.running) return@SeedlessConfirmDialog
+                imported = !CheatImport.databaseFile(ctx).delete()
+                val message = if (imported) R.string.cheats_restore_database_failed else R.string.cheats_restore_database_done
+                Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+            },
+            onDismiss = { confirmRestore = false },
+        )
     }
 }
 

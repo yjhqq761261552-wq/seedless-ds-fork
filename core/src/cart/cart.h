@@ -17,6 +17,13 @@ struct io_mirror;
 #define NDS_ROM_SECURE_AREA_OFFSET 0x4000u
 #define NDS_ROM_ARM7_MIN_OFFSET 0x8000u
 #define NDS_ROM_LOAD_LIMIT 0x003bfe00u
+#define CART_MAX_TRANSFER_BYTES 0x4000u
+
+enum {
+    CART_TRANSFER_ROM = 2,
+    CART_TRANSFER_PAST_END = 3,
+    CART_TRANSFER_SECURE_AREA = 8,
+};
 typedef struct cart_regs {
     uint16_t auxspicnt;
     uint16_t auxspidata;
@@ -28,7 +35,7 @@ typedef struct rom_image {
     uint8_t unmapped_0[8];
     const uint8_t *data;
     uint32_t size;
-    uint32_t secure_limit;
+    uint32_t mapped_size;
 } rom_image_t;
 
 typedef struct slot2_sensor {
@@ -115,5 +122,6 @@ typedef struct cart {
 } cart_t;
 struct bus;
 uint32_t cart_queue_pop_pair(struct bus *bus);
+uint32_t cart_read_span(const cart_t *cart, uint32_t bytes, const uint8_t **source);
 
 #endif

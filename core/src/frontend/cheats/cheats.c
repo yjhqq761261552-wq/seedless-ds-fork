@@ -1,6 +1,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "hires_runtime.h"
 #include "blob_symbols.h"
 #include "core/nds_state.h"
@@ -497,99 +499,58 @@ int cheats_load_user_file(cheats_t *p, unsigned char *obj) {
 }
 uint32_t cheats_remove_entry(void *obj, uint32_t idx)
 {
-    cheats_t *base = (cheats_t *)obj;
-    uint32_t count = base->user_count;
-    uint32_t new_count;
-    uint32_t remaining;
-    void *updated;
-
-    if (count <= idx)
-        return 0xffffffffu;
-
-    new_count = count - 1u;
-    remaining = new_count - idx;
-    if (remaining != 0) {
-        cheat_entry_t *regs = base->user_entries;
-
-        ((void *(*)(void *, const void *, uint64_t))sym_libc_memmove)(
-            regs + idx,
-            regs + (idx + 1u),
-            (uint64_t)remaining * sizeof(cheat_entry_t));
-        {
-            unsigned char *bytes = base->user_flags;
-
-            ((void *(*)(void *, const void *, uint64_t))sym_libc_memmove)(
-                bytes + idx, bytes + idx + 1u, (uint64_t)remaining);
-        }
+    cheats_t *cheats = obj;
+    if (idx >= cheats->user_count)
+        return UINT32_MAX;
+    cheat_entry_t *entries = cheats->user_entries;
+    uint8_t *flags = cheats->user_flags;
+    free(entries[idx].name);
+    free(entries[idx].codes);
+    --cheats->user_count;
+    const uint32_t remaining = cheats->user_count - idx;
+    memmove(&entries[idx], &entries[idx + 1], remaining * sizeof(*entries));
+    memmove(&flags[idx], &flags[idx + 1], remaining);
+    for (uint32_t i = idx; i < cheats->user_count; ++i)
+        entries[i].enabled = &flags[i];
+    if (cheats->user_count == 0) {
+        free(entries);
+        free(flags);
+        cheats->user_entries = NULL;
+        cheats->user_flags = NULL;
     }
-
-    updated = ((void *(*)(void *, uint64_t))sym_libc_realloc)(
-        base->user_entries, (uint64_t)new_count * sizeof(cheat_entry_t));
-    base->user_entries = updated;
-    updated = ((void *(*)(void *, uint64_t))sym_libc_realloc)(
-        base->user_flags, (uint64_t)new_count);
-    base->user_flags = updated;
-    base->user_count = new_count;
     return 0;
 }
 
-typedef int (*fn_fprintf)(void *, const char *, ...);
-typedef int (*fn_fputc)(int, void *);
-typedef int (*fn_fclose_6)(void *);
-
-uint32_t cheats_write_user_file(cheats_t *state, nds_t *nds)
+uint32_t cheats_write_user_file(cheats_t *state, nds_t *nds, uint32_t skip_entry)
 {
-
     char path[2080];
-    str_vsprintf_fixed_format_2080(path, 0, 0, nds->save_dir, 0x2f, 0x2f,
-                        nds->rom_name);
+    str_vsprintf_fixed_format_2080(path, 0, 0, nds->save_dir, 0x2f, 0x2f, nds->rom_name);
+#if defined(__ANDROID__)
+    char staged[sizeof path + sizeof ".tmp"];
+    snprintf(staged, sizeof staged, "%s.tmp", path);
+#else
+    const char *staged = path;
+#endif
 
-    void *file = nds_platform_default()->files.open(nds_platform_default()->user, path, "wb");
-    if (file == 0)
-        return 0xffffffffu;
+    FILE *file = nds_platform_default()->files.open(nds_platform_default()->user, staged, "wb");
+    if (!file)
+        return UINT32_MAX;
 
-    fn_fprintf print = (fn_fprintf)sym_libc_fprintf;
-    fn_fputc putc = (fn_fputc)sym_libc_fputc;
-    fn_fclose_6 close_fn = (fn_fclose_6)sym_libc_fclose;
-
-    uint32_t count = state->user_count;
-    if (count != 0) {
-        uint64_t idx = 0;
-
-        for (;;) {
-            cheat_entry_t *entry = state->user_entries;
-            entry += idx;
-
-            print(file, "[%s]",
-                    entry->name);
-            if (*entry->enabled != 0)
-                putc(0x2b, file);
-            putc(0x0a, file);
-
-            uint32_t words = entry->code_words;
-            if (words != 0) {
-                int32_t *codes = entry->codes;
-                uint32_t position = 0;
-
-                do {
-                    uint32_t next = position + 1u;
-                    print(file, "%08X %08X\n",
-                            (uint32_t)codes[position],
-                            (uint32_t)codes[next]);
-                    words = entry->code_words;
-                    position += 2u;
-                } while (position < words);
-            }
-
-            putc(0x0a, file);
-            count = state->user_count;
-            idx += 1u;
-            if (idx >= (uint64_t)count)
-                break;
-        }
+    for (uint32_t i = 0; i < state->user_count; ++i) {
+        if (i == skip_entry) continue;
+        const cheat_entry_t *entry = &state->user_entries[i];
+        fprintf(file, "[%s]%s\n", entry->name, *entry->enabled ? "+" : "");
+        for (uint32_t w = 0; w + 1 < entry->code_words; w += 2)
+            fprintf(file, "%08X %08X\n", (uint32_t)entry->codes[w], (uint32_t)entry->codes[w + 1]);
+        fputc('\n', file);
     }
-
-    close_fn(file);
+    const int failed = ferror(file);
+    if (fclose(file) != 0 || failed)
+        return UINT32_MAX;
+#if defined(__ANDROID__)
+    if (files_jni_env_invoke_and_release(staged, path) != 0)
+        return UINT32_MAX;
+#endif
     return 0;
 }
 

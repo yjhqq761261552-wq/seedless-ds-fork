@@ -12,6 +12,7 @@ vec3 novaLinearColor(vec3 rgb) {
     return pow(clamp(tinted, 0.0, 1.0), vec3(2.2));
 }
 
+#ifndef SEEDLESS_CACHED_NOVA
 vec3 novaDotCoverage(vec2 center, vec2 footprint, vec3 radius) {
     // Integrate each channel's disk over the actual destination pixel area.
     // Radii and coordinates are expressed in native DS cells, independently
@@ -34,6 +35,7 @@ vec3 novaDotCoverage(vec2 center, vec2 footprint, vec3 radius) {
     }
     return clamp(area * halfSpan / (footprint.x * footprint.y), 0.0, 1.0);
 }
+#endif
 
 vec3 novaPresetColor(vec3 linear) {
     // Phosphor output transfer, followed by the backup's DS Phat profile.
@@ -49,6 +51,24 @@ vec3 novaPresetColor(vec3 linear) {
     return clamp(1.3 * (value + 1.3 * (rgb - value)), 0.0, 1.0);
 }
 
+#ifdef SEEDLESS_CACHED_NOVA
+float novaCoverageSample(vec2 phase, float signal) {
+    float slice = signal * 63.0;
+    vec2 tile = vec2(mod(floor(slice), 8.0), floor(slice / 8.0));
+    vec2 uv = (tile + phase) / vec2(8.0, 16.0) + vec2(0.0, draw.uvRect.y);
+    vec2 coverage = textureLod(novaCoverage, uv, 0.0).rg;
+    return mix(coverage.r, coverage.g, fract(slice));
+}
+
+vec3 novaDotLookup(vec2 center, vec3 signal) {
+    // 64 radius slices tiled into each half of the lookup texture.
+    vec2 phase = (abs(center) * 126.0 + 0.5) / 64.0;
+    return vec3(novaCoverageSample(phase, signal.r),
+                novaCoverageSample(phase, signal.g),
+                novaCoverageSample(phase, signal.b));
+}
+#endif
+
 vec3 rpDuoNovaScreen() {
     vec2 outputSize = max(draw.outputRect.zw, vec2(0.000001));
     vec2 outputCenter = floor(outputPixel) - draw.outputRect.xy + 0.5;
@@ -57,15 +77,25 @@ vec3 rpDuoNovaScreen() {
     vec3 linear = novaLinearColor(dsGridAreaColor(outputCenter * sourceFootprint,
                                                  sourceFootprint, size));
     vec2 nativeFootprint = vec2(256.0, 192.0) / outputSize;
-    vec2 nativeCenter = outputCenter * nativeFootprint;
-    vec3 signal = sqrt(linear);
-    vec3 envelope = 0.3 + 0.7 * signal;
-    // Saved dot scales are both 0.4, hence radius 0.2 native cells at white.
-    vec3 coverage = novaDotCoverage(fract(nativeCenter) - 0.5,
-                                    nativeFootprint, 0.2 * envelope);
-    vec3 dotLight = coverage * (signal / envelope) * (signal / envelope);
     // Fade the dots as a small PIP approaches its sampling limit.
     float amount = smoothstep(2.0, 3.0, min(1.0 / nativeFootprint.x,
                                           1.0 / nativeFootprint.y));
+    if (amount == 0.0) return novaPresetColor(linear);
+    vec2 center = fract(outputCenter * nativeFootprint) - 0.5;
+    vec2 closest = max(abs(center) - 0.5 * nativeFootprint, vec2(0.0));
+    vec3 dotLight = vec3(0.0);
+    // At white the radius is at most 0.2 native cells. Outside that
+    // circle the full quadrature would contribute zero for all channels.
+    if (dot(closest, closest) < 0.04) {
+        vec3 signal = sqrt(linear);
+        vec3 envelope = 0.3 + 0.7 * signal;
+#ifdef SEEDLESS_CACHED_NOVA
+        vec3 coverage = novaDotLookup(center, signal);
+#else
+        vec3 coverage = novaDotCoverage(center, nativeFootprint, 0.2 * envelope);
+#endif
+        vec3 amplitude = signal / envelope;
+        dotLight = coverage * amplitude * amplitude;
+    }
     return novaPresetColor(mix(linear, dotLight, 0.4 * amount));
 }

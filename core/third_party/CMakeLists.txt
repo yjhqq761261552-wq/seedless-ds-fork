@@ -138,6 +138,9 @@ seedless_rewrite("${SEEDLESS_LZMA_DIR}/7zFile.c"
 seedless_rewrite("${SEEDLESS_LZMA_DIR}/7zFile.c"
     "  p->file = fopen(name, writeMode ? \"wb+\" : \"rb\");"
     "  p->file = recon_archive_fopen(name, writeMode ? \"wb+\" : \"rb\");")
+seedless_rewrite("${SEEDLESS_LZMA_DIR}/7zFile.c"
+    "    errno;\n"
+    "    (errno != 0 ? errno : ENOENT);\n")
 set(SEEDLESS_LZMA_OBJ 7zAlloc 7zBuf 7zCrc 7zCrcOpt 7zDec 7zFile 7zIn 7zStream
     Bcj2 Bra Bra86 Lzma2Dec LzmaDec)
 set(SEEDLESS_LZMA_SRC)

@@ -7,6 +7,7 @@ import java.security.MessageDigest
 
 object EmuAssets {
     const val DATA_DIR = "SeedlessDS"
+    const val IMPORTED_CHEAT_DB = "usrcheat-imported.dat"
 
     private data class Item(val asset: String, val dest: String)
 

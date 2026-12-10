@@ -1,4 +1,6 @@
 #pragma once
+#include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -15,8 +17,10 @@ struct FramePacket {
  * core page and never prevents primary publication. There is no frame backlog. */
 class SharedFrames {
     std::mutex mutex;
+    std::condition_variable changed;
     std::shared_ptr<FramePacket> slots[2], published;
     unsigned externalCount = 0;
+    unsigned wakeEpoch = 0;
 public:
     void attach() { std::lock_guard<std::mutex> guard(mutex); ++externalCount; }
     void detach() {
@@ -27,6 +31,18 @@ public:
     uint64_t serial() {
         std::lock_guard<std::mutex> guard(mutex);
         return published ? published->info.serial : 0;
+    }
+    void waitNext(uint64_t after) {
+        std::unique_lock<std::mutex> guard(mutex);
+        const unsigned epoch = wakeEpoch;
+        changed.wait_for(guard, std::chrono::milliseconds(16), [&] {
+            return (published ? published->info.serial : 0) != after || wakeEpoch != epoch;
+        });
+    }
+    void wake() {
+        std::lock_guard<std::mutex> guard(mutex);
+        ++wakeEpoch;
+        changed.notify_all();
     }
     std::shared_ptr<const FramePacket> latest(bool external, size_t capacity) {
         std::lock_guard<std::mutex> guard(mutex);
@@ -41,7 +57,7 @@ public:
             if (nds_video_copy_latest(slot->rgba.data(), slot->rgba.size(), 0, &snapshot)) {
                 slot->info = snapshot;
                 published = slot;
-                nds_video_wake();
+                changed.notify_all();
             }
             return published;
         }

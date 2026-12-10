@@ -208,6 +208,53 @@ Java_com_seedlessds_core_SeedlessCore_cheatFindCustom(JNIEnv *env, jclass cls,
     return (jint)result;
 }
 
+JNIEXPORT jint JNICALL
+Java_com_seedlessds_core_SeedlessCore_cheatImportCustom(JNIEnv *env, jclass cls,
+                                                       jobjectArray names, jobjectArray codes)
+{
+    (void)cls;
+    if (!names || !codes)
+        return -1;
+    const jsize count = (*env)->GetArrayLength(env, names);
+    if (count < 1 || count > 128 || (*env)->GetArrayLength(env, codes) != count ||
+        (*env)->PushLocalFrame(env, 2 * count) < 0)
+        return -1;
+
+    nds_custom_cheat_t entries[128] = {0};
+    jstring titles[128] = {0};
+    jintArray words[128] = {0};
+    jint result = -1;
+    jsize i = 0;
+    for (; i < count; ++i) {
+        titles[i] = (*env)->GetObjectArrayElement(env, names, i);
+        if (!titles[i])
+            break;
+        words[i] = (*env)->GetObjectArrayElement(env, codes, i);
+        if (!words[i])
+            break;
+        const jsize length = (*env)->GetArrayLength(env, words[i]);
+        if (length <= 0 || length > 8192 || (length & 1))
+            break;
+        entries[i].words = (uint32_t)length;
+        entries[i].name = (*env)->GetStringUTFChars(env, titles[i], NULL);
+        if (!entries[i].name)
+            break;
+        entries[i].codes = (*env)->GetIntArrayElements(env, words[i], NULL);
+        if (!entries[i].codes)
+            break;
+    }
+    if (i == count)
+        result = nds_cheat_import_custom(seedless_core(), entries, (size_t)count);
+    for (jsize k = 0; k < count; ++k) {
+        if (entries[k].codes)
+            (*env)->ReleaseIntArrayElements(env, words[k], (jint *)entries[k].codes, JNI_ABORT);
+        if (entries[k].name)
+            (*env)->ReleaseStringUTFChars(env, titles[k], entries[k].name);
+    }
+    (*env)->PopLocalFrame(env, NULL);
+    return result;
+}
+
 JNIEXPORT void JNICALL
 Java_com_seedlessds_core_SeedlessCore_cheatRemoveCustom(JNIEnv *env, jclass cls,
                                                         jint index)

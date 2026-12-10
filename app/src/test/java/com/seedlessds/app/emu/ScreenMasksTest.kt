@@ -73,6 +73,18 @@ class ScreenMasksDestRectTest {
 class ScreenMasksRobolectricTest {
     private val ctx get() = RuntimeEnvironment.getApplication()
 
+    @Test fun vulkanPixelsUseRgbaAndPreserveRowOrder() {
+        val bitmap = Bitmap.createBitmap(1, 3, Bitmap.Config.ARGB_8888)
+        bitmap.setPixel(0, 0, Color.RED)
+        bitmap.setPixel(0, 1, Color.BLUE)
+        bitmap.setPixel(0, 2, Color.argb(128, 0, 255, 0))
+        val pixels = ScreenMasks.Background(bitmap, FloatArray(4)).rgbaPixels
+        val channels = ByteArray(pixels.remaining()).also { pixels.duplicate().get(it) }
+        assertTrue(pixels.isDirect)
+        assertEquals(listOf(255, 0, 0, 255, 0, 0, 255, 255, 0, 128, 0, 128),
+            channels.map { it.toInt() and 255 })
+    }
+
     /** A real 4x4 PNG written to a temp file, returned as a file:// uri. */
     private fun pngUri(width: Int = 4, height: Int = 4): Uri {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
