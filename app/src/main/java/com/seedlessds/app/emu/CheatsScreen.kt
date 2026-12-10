@@ -185,8 +185,11 @@ fun CheatsScreen(onBack: () -> Unit) {
         onCancel = { SeedlessCore.cheatUpdate(true); onBack() },
         onTab = { dir -> tab = (tab + dir).coerceIn(0, 1) },
     )
-    androidx.compose.runtime.LaunchedEffect(cursor.index, rows) {
-        selectable.getOrNull(cursor.index)?.let { runCatching { listState.animateScrollToItem(it) } }
+    val selectedRow = selectable.getOrNull(cursor.index)
+    // The rows are rebuilt when a cheat is toggled. Only scroll for a change in
+    // tab or cursor position so a checkbox update preserves the user's viewport.
+    androidx.compose.runtime.LaunchedEffect(tab, selectedRow) {
+        selectedRow?.let { listState.animateScrollToItem(it) }
     }
 
     SeedlessScreenScaffold(
@@ -211,7 +214,7 @@ fun CheatsScreen(onBack: () -> Unit) {
                     CheatList(
                         rows = rows,
                         state = listState,
-                        selected = selectable.getOrNull(cursor.index) ?: -1,
+                        selected = selectedRow ?: -1,
                         emptyMsg = if (tab == 0) uiContext.getString(R.string.cheats_no_cheats_in_the_database_for_this_game)
                             else uiContext.getString(R.string.cheats_add_your_own_cheats_with_the_button),
                         onToggleDb = ::toggleDb,
